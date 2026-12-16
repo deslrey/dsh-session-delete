@@ -1,0 +1,16 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <path d="M14.6 8.6H21.4" stroke="#6AA4F0" stroke-width="2.4" stroke-linecap="round" />
+  <rect x="9.4" y="10.2" width="17.2" height="3" rx="1.5" fill="url(#session-delete-lid)" />
+  <path d="M12.3 14.6H23.7L22.5 27.9C22.4 28.98 21.5 29.8 20.42 29.8H15.58C14.5 29.8 13.6 28.98 13.5 27.9L12.3 14.6Z" fill="url(#session-delete-body)" fill-opacity="0.92" />
+  <path d="M16.3 17.6V26.6M19.7 17.6V26.6" stroke="#FFFFFF" stroke-opacity="0.85" stroke-width="1.7" stroke-linecap="round" />
+  <defs>
+    <linearGradient id="session-delete-lid" x1="18" y1="10.2" x2="18" y2="13.2" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7AC2FF" />
+      <stop offset="1" stop-color="#4A65E8" />
+    </linearGradient>
+    <linearGradient id="session-delete-body" x1="18" y1="14.6" x2="18" y2="29.8" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7AC2FF" />
+      <stop offset="1" stop-color="#4A65E8" />
+    </linearGradient>
+  </defs>
+</svg>

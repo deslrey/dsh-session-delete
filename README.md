@@ -1,0 +1,161 @@
+# Delete session
+
+Adds **Delete session** to every Session row's `…` menu in the sidebar and
+removes the conversation from this machine when you confirm.
+
+Requires DeepSeek Harness 0.3 (`engines.dsh: ^0.3.0-rc.2`) with the JSONL
+Session persistence backend. A deployment that stores Sessions in SQLite
+(`@deepseek-ai/dsh-session-persistence-sqlite`) exposes no per-Session file for
+this plugin to remove; the delete is refused cleanly and nothing is touched.
+
+## What it removes
+
+Deleting a session removes all local state that names it:
+
+- the stored Session log — every canonical JSONL generation file in the
+  session's own directory (`session.jsonl`, `session.v3.jsonl.zstd`, …), and the
+  directory itself once it is empty; foreign files in that directory are left
+  alone;
+- the cached projection checkpoint (`session_projcache` record);
+- the session's accounting slot in every Workspace;
+- pin and archive marks that still name the id;
+- the row itself: the plugin broadcasts the Session-controller
+  `api-session/removed` event, the same one a disposed Session emits, so every
+  open page drops the row from the sidebar, the command palette, and search.
+
+After a delete the Session's log, projections, lists, Workspace slot, and marks
+are gone.
+
+## How to use it
+
+1. Open the `…` menu of a Session row in the sidebar (or right-click the row).
+2. Choose **删除会话** / **Delete session**.
+3. The confirmation dialog names the Session and lists what disappears; choose
+   **取消 / Cancel** to keep it, or **删除会话 / Delete session** to delete it.
+
+The dialog opens with focus on Cancel, closes on Escape, the × button, or a click
+on the mask, and cannot confirm twice. It mirrors the shipped Workspace-removal
+dialog: a status line while the request runs, a red explanation when the Host
+refuses, and a notice if the list could not be refreshed afterwards. The deletion
+itself cannot be undone.
+
+## Limitations
+
+- **Running work blocks deletion.** A session whose turn is running, or that
+  still has running subagents, background jobs, or active scheduled tasks, is
+  refused until that work stops. This is the same check the built-in Archive
+  applies — merely having opened the session earlier does not block it.
+- **A session you opened in this app run keeps an in-memory copy.** DSH keeps
+  the Agent of any session it has opened for the rest of the run, and no public
+  API releases it. The stored log, projections, Workspace slot, and every list
+  row are removed immediately (the row is broadcast away and a page watcher
+  re-suppresses it if a later refresh brings it back), and the whole session is
+  cleared when the app restarts. The dialog says so when that applies.
+- **Leftovers of earlier deletes are reconciled automatically.** Eight seconds
+  after the app starts, the plugin drops rows of ghost sessions whose log is
+  gone, orphan projection-cache records, and stale archive or pin marks, and
+  detaches their Workspace accounting. A light pass keeps watching the live rows
+  every two minutes, because a later list refresh can bring a ghost row back and
+  no Host event reports a vanished log.
+- **Shared attachments are not deleted.** Message images and files are stored
+  once per installation by content hash and may be used by other sessions, so
+  they stay.
+- **Subagent child sessions keep their own logs.** The sidebar never lists them,
+  so they are not deleted with their parent.
+- **Only the stored session is touched.** Other sessions, the workspace folder,
+  and your project files are never modified.
+- Deleting the workspace itself still leaves its sessions in place; remove them
+  with this menu one by one.
+
+## Implementation
+
+- Host half (`index.js`) registers one authenticated
+  `POST /api/session-delete/delete` route on the Connection Fetch channel with
+  three actions:
+  - `delete` — checks running work through the `workspace/session-activity`
+    waterfall (the Archive admission seam); archives a Session that is still in
+    memory so its row is hidden and it can run no further step; removes only
+    this Session's canonical generation files and verifies none remain (a failed
+    removal rolls the archive back and reports the failure); drops the
+    projection-cache record, the Workspace accounting slot, and stale pin or
+    archive marks; then broadcasts `api-session/removed`.
+  - `ghosts` — lists live Sessions whose stored log no longer exists.
+  - `suppress` — re-broadcasts removal for the ghost ids a page still shows.
+- The Host also reconciles at startup (8 s after activation) and every two
+  minutes afterwards: ghost rows, orphan cache records, stale archive/pin marks,
+  and Workspace accounting slots of deleted Sessions.
+- Browser half (`client.js`) is a hand-written Module Loader bundle. It registers
+  the row into `sidebar.workspaces.session.menu.item` and the confirmation
+  dialog into the frame-wide `shell.overlay` layer, calls the route, and watches
+  `ctx.sessions.list` so a deleted-but-still-in-memory Session never keeps a row.
+
+---
+
+# 删除会话
+
+在侧边栏每个会话行的 `…` 菜单里加入 **删除会话**，确认后会把这段对话在本机
+彻底删掉。
+
+需要 DeepSeek Harness 0.3（`engines.dsh: ^0.3.0-rc.2`），并使用 JSONL 会话持久化
+后端。若部署改用 SQLite（`@deepseek-ai/dsh-session-persistence-sqlite`），快照里
+没有可删除的单会话文件，插件会明确拒绝且不改动任何数据。
+
+## 会删除什么
+
+删除一个会话时，会移除所有指向它的本地状态：
+
+- 已存储的会话日志——该会话目录下全部规范世代文件（`session.jsonl`、
+  `session.v3.jsonl.zstd` 等），目录空掉后一并删除；目录里的外来文件保持不动；
+- 投影缓存检查点（`session_projcache` 记录）；
+- 各工作区里给该会话记的账（`sessionIds` 槽位）；
+- 仍指向该 id 的置顶/归档标记；
+- 列表中的那一行：插件广播会话控制器自己的 `api-session/removed` 事件（与会话销毁
+  时相同），所有打开的页面都会把行从侧边栏、命令面板与搜索里移除。
+
+删除完成后，日志、投影、列表、工作区槽位与标记都不再存在。
+
+## 使用方法
+
+1. 在侧边栏某个会话行上打开 `…` 菜单（或右键该行）。
+2. 选择 **删除会话**。
+3. 确认对话框会写明该会话及将被删除的内容；选 **取消** 保留会话，选 **删除会话**
+   执行删除。
+
+对话框打开时焦点落在“取消”上，Esc、右上角 × 或点击遮罩都能关闭，且不会重复提交。
+它沿用出厂“删除工作区”对话框的形态：请求进行中有状态行，Host 拒绝时显示红色说明，
+列表刷新失败时会提示重新加载窗口。删除本身不可撤销。
+
+## 限制
+
+- **有工作在跑的会话会被拒绝删除**：会话本身在跑一轮对话，或还有运行中的子代理、
+  后台任务、自动化定时任务时，会先被拒绝，等工作停下再删。这与内置“归档”用的是
+  同一套活动检查——仅仅是“以前打开过这个会话”不会阻止删除。
+- **本次运行中打开过的会话会保留内存副本**：DSH 会把打开过的会话 Agent 一直留在
+  内存里直到退出，没有公开 API 能释放它。本地日志、投影缓存、工作区槽位和所有
+  列表行都会立即移除（广播移除事件，页面还会监听列表，刷新把行带回来时再次移除），
+  重启应用后整个会话彻底清除；这种情况对话框会明确说明。
+- **更早删除留下的残渣会自动对账**：应用启动 8 秒后，插件会清掉日志已不存在的
+  “幽灵会话”的列表行、孤儿投影缓存记录、失效的归档/置顶标记，并解除其工作区记账；
+  之后每两分钟还会做一次轻量检查，因为后续的列表刷新可能把幽灵行带回来，而 Host
+  没有事件能报告日志已被删除。
+- **共享附件不会被删除**：消息图片与文件按内容哈希整机只存一份，可能被其他
+  会话复用，因此保留。
+- **子会话保留自己的日志**：子代理会话从不出现在侧边栏，也不会随父会话一起删除。
+- **只动已存储的会话**：其他会话、工作区目录和你的项目文件都不会被修改。
+
+## 实现
+
+- Host 侧（`index.js`）在 Connection Fetch 通道上注册一个已认证的
+  `POST /api/session-delete/delete` 路由，支持三种动作：
+  - `delete`：通过 `workspace/session-activity` waterfall（归档准入接缝）检查活动；
+    仍在内存中的会话先归档以隐藏行并阻止继续执行；只删除该会话目录的规范世代文件并
+    校验没有残留（失败则回滚归档并报错）；清投影缓存、工作区记账槽位与失效的
+    置顶/归档标记；最后广播 `api-session/removed`。
+  - `ghosts`：列出日志已不存在的内存会话。
+  - `suppress`：对页面仍在显示的幽灵 id 再次广播移除。
+- Host 侧还会在启动后 8 秒以及之后每两分钟对账：幽灵行、孤儿缓存记录、失效的
+  归档/置顶标记，以及已删除会话的工作区记账槽位。
+- 浏览器侧（`client.js`）是手写的 Module Loader bundle：向
+  `sidebar.workspaces.session.menu.item` 注册菜单行，向整帧浮层 `shell.overlay`
+  注册确认对话框，调用该路由，并监听 `ctx.sessions.list`，确保“已删除但仍在内存”
+  的会话不会继续留在列表里。

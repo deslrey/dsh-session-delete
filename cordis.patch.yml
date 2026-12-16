@@ -1,0 +1,6 @@
+# Delete session bundle: one Host route (and its browser row) that removes a
+# stored Session together with the local data derived from it.
+- insert:
+    - id: session-delete
+      name: '@local/session-delete'
+      config: {}
