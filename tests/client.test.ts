@@ -1,26 +1,30 @@
-// Browser-half harness: loads the Module Loader bundle with a stub React,
+// Browser-half harness: loads the built Module Loader bundle with a stub React,
 // mounts the menu row and dialog, and drives delete + ghost-watch flows with a
 // stubbed fetch.
+//
+// It runs against the built `lib/client.js` after `npm run build`, which
+// `npm test` performs. Only `react` may be required from the page's module
+// table; the stub `require` fails the test on anything else.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-const results = []
-async function check(name, fn) {
+const results: string[] = []
+async function check(name: string, fn: () => unknown | Promise<unknown>): Promise<void> {
   try {
     await fn()
     results.push(`PASS ${name}`)
   } catch (error) {
-    results.push(`FAIL ${name}: ${error.message}`)
+    results.push(`FAIL ${name}: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
-async function flush() {
-  for (let i = 0; i < 12; i += 1) await new Promise(resolve => setTimeout(resolve, 0))
+async function flush(): Promise<void> {
+  for (let i = 0; i < 12; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
 // --- minimal React stand-in: per-component hook slots and effects -------------
-function makeRuntime() {
-  const instances = new Map()
-  function instanceOf(component) {
+function makeRuntime(): { React: any; render(component: any, props: any): any } {
+  const instances = new Map<any, any>()
+  function instanceOf(component: any): any {
     let instance = instances.get(component)
     if (instance === undefined) {
       instance = { hookState: [], refs: [], effects: [], dirty: false }
@@ -28,37 +32,37 @@ function makeRuntime() {
     }
     return instance
   }
-  let current
+  let current: any
   let index = 0
-  const React = {
-    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
-    useState(initial) {
+  const React: any = {
+    createElement: (type: any, props: any, ...children: any[]) => ({ type, props: props ?? {}, children }),
+    useState(initial: any) {
       const instance = current
       const slot = index++
       if (!(slot in instance.hookState)) instance.hookState[slot] = initial
-      return [instance.hookState[slot], (next) => {
+      return [instance.hookState[slot], (next: any) => {
         instance.hookState[slot] = typeof next === 'function' ? next(instance.hookState[slot]) : next
         instance.dirty = true
       }]
     },
-    useRef(initial) {
+    useRef(initial: any) {
       const instance = current
       const slot = index++
       if (!(slot in instance.refs)) instance.refs[slot] = { current: initial }
       return instance.refs[slot]
     },
-    useEffect(effect, deps) {
+    useEffect(effect: () => unknown, deps: any[] | undefined) {
       const instance = current
       const slot = index++
       const previous = instance.effects[slot]
       const changed = previous === undefined || deps === undefined
         || deps.length !== previous.deps.length
-        || deps.some((value, at) => !Object.is(value, previous.deps[at]))
+        || deps.some((value: any, at: number) => !Object.is(value, previous.deps[at]))
       if (!changed) return
       instance.effects[slot] = { deps: deps ?? [], effect, cleanup: previous?.cleanup, fresh: true }
     },
   }
-  function runEffects(instance) {
+  function runEffects(instance: any): void {
     for (const entry of instance.effects) {
       if (entry === undefined || !entry.fresh) continue
       entry.fresh = false
@@ -69,11 +73,11 @@ function makeRuntime() {
   }
   return {
     React,
-    render(component, props) {
+    render(component: any, props: any): any {
       const instance = instanceOf(component)
       current = instance
       let guard = 0
-      let element
+      let element: any
       do {
         if ((guard += 1) > 20) throw new Error('render loop did not settle')
         index = 0
@@ -87,7 +91,7 @@ function makeRuntime() {
 }
 
 // --- page + module-loader stand-ins -------------------------------------------
-const documentStub = {
+const documentStub: any = {
   baseURI: 'http://127.0.0.1:53606/',
   activeElement: null,
   head: { appendChild: () => {} },
@@ -95,53 +99,53 @@ const documentStub = {
   addEventListener() {},
   removeEventListener() {},
 }
-globalThis.document = documentStub
-globalThis.__DSH_TRANSPORT__ = undefined
+;(globalThis as any).document = documentStub
+;(globalThis as any).__DSH_TRANSPORT__ = undefined
 
-const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 
 /** Load one fresh copy of the bundle and mount it against fresh stubs. */
-function loadPlugin(options = {}) {
-  const loader = { definition: undefined, load(definition) { this.definition = definition } }
-  globalThis.window = { __ModuleLoader__: loader }
+function loadPlugin(options: any = {}): any {
+  const loader: any = { definition: undefined, load(definition: any) { this.definition = definition } }
+  ;(globalThis as any).window = { __ModuleLoader__: loader }
   new Function('source', `window.__ModuleLoader__.load;\n${source}`)(source)
   assert.equal(loader.definition.id, '@deslrey/dsh-session-delete')
 
   const runtime = makeRuntime()
-  const factory = loader.definition.factory((specifier) => {
+  const factory: any = loader.definition.factory((specifier: string) => {
     assert.equal(specifier, 'react')
     return runtime.React
   })
   for (const name of ['slots', 'locale', 'sessions']) assert.ok(factory.inject.includes(name))
 
-  const registrations = []
-  const dictionaries = []
-  const calls = []
-  let handler = options.handler ?? (async () => ({ ok: true, ghosts: [] }))
-  let listState = options.list ?? { ids: [], byId: {}, phase: 'ready', projectionsBySession: {} }
-  const subscribers = new Set()
-  const provided = {
+  const registrations: any[] = []
+  const dictionaries: any[] = []
+  const calls: any[] = []
+  let handler: (payload: any) => Promise<any> = options.handler ?? (async () => ({ ok: true, ghosts: [] }))
+  let listState: any = options.list ?? { ids: [], byId: {}, phase: 'ready', projectionsBySession: {} }
+  const subscribers = new Set<() => void>()
+  const provided: any = {
     refreshCount: 0,
-    async refresh() { this.refreshCount += 1 },
+    async refresh(): Promise<void> { this.refreshCount += 1 },
     list: {
       getSnapshot: () => listState,
-      subscribe: (fn) => { subscribers.add(fn); return () => { subscribers.delete(fn) } },
+      subscribe: (fn: () => void) => { subscribers.add(fn); return () => { subscribers.delete(fn) } },
     },
   }
-  const setList = (next) => {
+  const setList = (next: any): void => {
     listState = next
     for (const fn of [...subscribers]) fn()
   }
-  const ctx = {
-    effect(callback) { const dispose = callback(); return () => { if (typeof dispose === 'function') dispose() } },
-    locale: { register(ns, dicts) { dictionaries.push([ns, dicts]); return () => {} } },
+  const ctx: any = {
+    effect(callback: () => any) { const dispose = callback(); return () => { if (typeof dispose === 'function') dispose() } },
+    locale: { register(ns: string, dicts: any) { dictionaries.push([ns, dicts]); return () => {} } },
     slots: {
-      inject(slot, callback) { callback() },
-      register(options, component) { registrations.push({ options, component }); return () => {} },
+      inject(_slot: string, callback: () => any) { callback() },
+      register(options: any, component: any) { registrations.push({ options, component }); return () => {} },
     },
     sessions: provided,
   }
-  globalThis.fetch = async (url, init) => {
+  ;(globalThis as any).fetch = async (url: string, init: any) => {
     const payload = JSON.parse(init.body)
     calls.push({ url, payload })
     const result = await handler(payload)
@@ -150,28 +154,28 @@ function loadPlugin(options = {}) {
   }
   factory.apply(ctx)
 
-  const t = (key, values = {}) => {
+  const t = (key: string, values: Record<string, string> = {}): string => {
     const dict = dictionaries[0][1].en
     const template = dict[key]
     assert.ok(template !== undefined, `missing dictionary key ${key}`)
-    return template.replace(/\{(\w+)\}/g, (_, name) => String(values[name] ?? ''))
+    return template.replace(/\{(\w+)\}/g, (_: string, name: string) => String(values[name] ?? ''))
   }
-  const rowRegistration = registrations.find(entry => entry.options.name === 'sidebar.workspaces.session.menu.item')
-  const dialogRegistration = registrations.find(entry => entry.options.name === 'shell.overlay')
+  const rowRegistration = registrations.find((entry) => entry.options.name === 'sidebar.workspaces.session.menu.item')
+  const dialogRegistration = registrations.find((entry) => entry.options.name === 'shell.overlay')
   const openConfirm = rowRegistration.options.inject().openConfirm
-  const renderDialog = () => runtime.render(dialogRegistration.component, { t, sessions: provided })
-  const renderRow = () => runtime.render(rowRegistration.component, {
+  const renderDialog = (): any => runtime.render(dialogRegistration.component, { t, sessions: provided })
+  const renderRow = (): any => runtime.render(rowRegistration.component, {
     sessionId: 'session-abc',
     displayTitle: '请求协助解决问题',
     useMenuOpenState: () => [true, () => {}],
     t,
     openConfirm,
   })
-  const arm = () => {
+  const arm = (): any => {
     openConfirm({ sessionId: 'session-abc', title: '请求协助解决问题' })
     return renderDialog()
   }
-  const confirmAndSettle = async () => {
+  const confirmAndSettle = async (): Promise<any> => {
     openConfirm({ sessionId: 'session-abc', title: '请求协助解决问题' })
     const tree = renderDialog()
     byClass(tree, 'dsh-sd-button')[1].props.onClick()
@@ -181,11 +185,11 @@ function loadPlugin(options = {}) {
   return {
     registrations, dictionaries, calls, provided, ctx, setList, rowRegistration, dialogRegistration,
     openConfirm, renderDialog, renderRow, arm, confirmAndSettle, t,
-    setHandler: (next) => { handler = next },
+    setHandler: (next: (payload: any) => Promise<any>) => { handler = next },
   }
 }
 
-function findAll(element, predicate, found = []) {
+function findAll(element: any, predicate: (node: any) => boolean, found: any[] = []): any[] {
   if (Array.isArray(element)) {
     for (const child of element) findAll(child, predicate, found)
     return found
@@ -195,14 +199,14 @@ function findAll(element, predicate, found = []) {
   for (const child of element.children ?? []) findAll(child, predicate, found)
   return found
 }
-function textOf(element) {
+function textOf(element: any): string {
   if (element === null || element === undefined) return ''
   if (typeof element === 'string') return element
   if (Array.isArray(element)) return element.map(textOf).join('')
   return (element.children ?? []).map(textOf).join('')
 }
-const buttons = tree => findAll(tree, node => node.type === 'button')
-const byClass = (tree, name) => findAll(tree, node => typeof node.props?.className === 'string'
+const buttons = (tree: any): any[] => findAll(tree, (node) => node.type === 'button')
+const byClass = (tree: any, name: string): any[] => findAll(tree, (node) => typeof node.props?.className === 'string'
   && node.props.className.split(' ').includes(name))
 
 // --- the main instance ---------------------------------------------------------
@@ -210,7 +214,7 @@ const app = loadPlugin()
 
 await check('registers dictionaries, row, dialog, and asks for existing ghosts', async () => {
   await flush()
-  assert.deepEqual(app.dictionaries.map(([ns]) => ns), ['sessionDelete'])
+  assert.deepEqual(app.dictionaries.map(([ns]: [string, any]) => ns), ['sessionDelete'])
   assert.ok(app.rowRegistration !== undefined)
   assert.ok(app.dialogRegistration !== undefined)
   assert.deepEqual(app.calls[0].payload, { action: 'ghosts' })
@@ -247,7 +251,7 @@ await check('a cold delete posts action delete, closes, and refreshes the list',
 })
 
 await check('a retained delete shows the notice and refreshes nothing', async () => {
-  app.setHandler(async (payload) => payload.action === 'delete' ? { ok: true, pendingRestart: true } : { ok: true })
+  app.setHandler(async (payload: any) => payload.action === 'delete' ? { ok: true, pendingRestart: true } : { ok: true })
   app.provided.refreshCount = 0
   const after = await app.confirmAndSettle()
   assert.ok(after !== null)
@@ -259,21 +263,21 @@ await check('a retained delete shows the notice and refreshes nothing', async ()
 })
 
 await check('a ghost row that reappears is suppressed again', async () => {
-  app.setHandler(async (payload) => payload.action === 'suppress'
+  app.setHandler(async (payload: any) => payload.action === 'suppress'
     ? { ok: true, suppressed: payload.sessionIds }
     : { ok: true, ghosts: [] })
   app.calls.length = 0
   // The deleted session's row comes back into the catalog on a refresh.
   app.setList({ ids: ['session-abc'], byId: { 'session-abc': { sessionId: 'session-abc' } }, phase: 'ready', projectionsBySession: {} })
   await flush()
-  const suppress = app.calls.filter(call => call.payload.action === 'suppress')
+  const suppress = app.calls.filter((call: any) => call.payload.action === 'suppress')
   assert.equal(suppress.length, 1)
   assert.deepEqual(suppress[0].payload, { action: 'suppress', sessionIds: ['session-abc'] })
   // The row is gone again: no repeated suppress while it is absent.
   app.calls.length = 0
   app.setList({ ids: [], byId: {}, phase: 'ready', projectionsBySession: {} })
   await flush()
-  assert.equal(app.calls.filter(call => call.payload.action === 'suppress').length, 0)
+  assert.equal(app.calls.filter((call: any) => call.payload.action === 'suppress').length, 0)
 })
 
 await check('an open session is explained and cannot be retried behind the modal', async () => {
@@ -298,29 +302,29 @@ await check('a failed or timed-out delete is reported without raw transport text
 await check('mounting with an existing ghost row suppresses it', async () => {
   const second = loadPlugin({
     list: { ids: ['ghost-x'], byId: { 'ghost-x': { sessionId: 'ghost-x' } }, phase: 'ready', projectionsBySession: {} },
-    handler: async (payload) => payload.action === 'ghosts'
+    handler: async (payload: any) => payload.action === 'ghosts'
       ? { ok: true, ghosts: ['ghost-x'] }
       : payload.action === 'suppress' ? { ok: true, suppressed: payload.sessionIds } : { ok: true },
   })
   await flush()
-  const suppress = second.calls.filter(call => call.payload.action === 'suppress')
+  const suppress = second.calls.filter((call: any) => call.payload.action === 'suppress')
   assert.equal(suppress.length, 1)
   assert.deepEqual(suppress[0].payload, { action: 'suppress', sessionIds: ['ghost-x'] })
 })
 
 await check('a page without the sessions catalog still mounts the UI', async () => {
-  const loader = { definition: undefined, load(definition) { this.definition = definition } }
-  globalThis.window = { __ModuleLoader__: loader }
+  const loader: any = { definition: undefined, load(definition: any) { this.definition = definition } }
+  ;(globalThis as any).window = { __ModuleLoader__: loader }
   new Function('source', `window.__ModuleLoader__.load;\n${source}`)(source)
   const runtime = makeRuntime()
-  const factory = loader.definition.factory(() => runtime.React)
-  const registrations = []
-  const ctx = {
-    effect(callback) { callback() },
+  const factory: any = loader.definition.factory(() => runtime.React)
+  const registrations: any[] = []
+  const ctx: any = {
+    effect(callback: () => any) { callback() },
     locale: { register() { return () => {} } },
     slots: {
-      inject(slot, callback) { callback() },
-      register(options, component) { registrations.push({ options, component }); return () => {} },
+      inject(_slot: string, callback: () => any) { callback() },
+      register(options: any, component: any) { registrations.push({ options, component }); return () => {} },
     },
     sessions: {},
   }
@@ -329,4 +333,4 @@ await check('a page without the sessions catalog still mounts the UI', async () 
 })
 
 console.log(results.join('\n'))
-process.exit(results.some(line => line.startsWith('FAIL')) ? 1 : 0)
+process.exit(results.some((line) => line.startsWith('FAIL')) ? 1 : 0)

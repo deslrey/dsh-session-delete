@@ -1,23 +1,28 @@
 // Host-half harness for the 0.3 Session stack: drives the route actions with
 // stubbed Host services against real temporary session directories.
+//
+// It runs against the built `lib/index.js` (like the host loads it) after
+// `npm run build`, which `npm test` performs. The plugin entry is untyped here
+// on purpose: the stubs are deliberately partial, and each check asserts what
+// the route did to them.
 import { promises as fs, existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 
-const plugin = await import(new URL('../index.js', import.meta.url).href)
+const plugin: any = await import(new URL('../lib/index.js', import.meta.url).href)
 
-const results = []
-async function check(name, fn) {
+const results: string[] = []
+async function check(name: string, fn: () => unknown | Promise<unknown>): Promise<void> {
   try {
     await fn()
     results.push(`PASS ${name}`)
   } catch (error) {
-    results.push(`FAIL ${name}: ${error.message}`)
+    results.push(`FAIL ${name}: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
-function makeCtx(options = {}) {
+function makeCtx(options: any = {}): { ctx: any; calls: any; registry: any; persistence: any } {
   const {
     snapshots = {},           // id -> snapshot | undefined | Error
     liveIds = [],             // ids present in sessions/agents
@@ -29,20 +34,20 @@ function makeCtx(options = {}) {
     workspaces = ['ws-1'],
     removeThrows = false,
   } = options
-  const calls = {
+  const calls: any = {
     deleted: [], archived: [], unarchived: [], pinned: [], unpinned: [], emitted: [],
     waterfall: [], injected: [], detached: [], errors: [],
   }
-  const table = {
-    keys() { return cacheKeys[Symbol.iterator]() },
-    async delete(key) {
+  const table: any = {
+    keys(): IterableIterator<string> { return cacheKeys[Symbol.iterator]() },
+    async delete(key: string): Promise<boolean> {
       if (cacheThrows) throw new Error('write chain refused')
       calls.deleted.push(`sessions/${key}`)
       return true
     },
   }
-  const persistence = {
-    async stat(id) {
+  const persistence: any = {
+    async stat(id: string): Promise<unknown> {
       const entry = snapshots[id]
       if (entry instanceof Error) throw entry
       // Mirror the JSONL backend: a removed generation file means the Session is gone.
@@ -50,19 +55,19 @@ function makeCtx(options = {}) {
       return entry
     },
   }
-  const sessionsStore = {
-    get: (id) => (liveIds.includes(id) ? (sessions.find(s => s.id === id) ?? { id, seq: 0 }) : undefined),
+  const sessionsStore: any = {
+    get: (id: string) => (liveIds.includes(id) ? (sessions.find((s: any) => s.id === id) ?? { id, seq: 0 }) : undefined),
     list: () => sessions,
   }
-  const registry = {
+  const registry: any = {
     archivedSessionIds: [...archived],
     pinnedSessionIds: [...pinned],
-    list: () => workspaces.map(id => ({
+    list: () => workspaces.map((id: string) => ({
       id,
       sessionIds: [],
-      async detachSession(sessionId) { calls.detached.push(`${id}:${sessionId}`) },
+      async detachSession(sessionId: string): Promise<void> { calls.detached.push(`${id}:${sessionId}`) },
     })),
-    async archiveSession(id) {
+    async archiveSession(id: string): Promise<void> {
       if (archive === 'busy') {
         throw Object.assign(new Error(`cannot archive session '${id}': the session is active`), {
           name: 'WorkspaceActiveSessionError', sessionId: id, activity,
@@ -73,53 +78,53 @@ function makeCtx(options = {}) {
       calls.archived.push(id)
       if (!registry.archivedSessionIds.includes(id)) registry.archivedSessionIds.push(id)
     },
-    async unarchiveSession(id) {
+    async unarchiveSession(id: string): Promise<void> {
       calls.unarchived.push(id)
-      registry.archivedSessionIds = registry.archivedSessionIds.filter(x => x !== id)
+      registry.archivedSessionIds = registry.archivedSessionIds.filter((x: string) => x !== id)
     },
-    async pinSession(id) { calls.pinned.push(id) },
-    async unpinSession(id) {
+    async pinSession(id: string): Promise<void> { calls.pinned.push(id) },
+    async unpinSession(id: string): Promise<void> {
       calls.unpinned.push(id)
-      registry.pinnedSessionIds = registry.pinnedSessionIds.filter(x => x !== id)
+      registry.pinnedSessionIds = registry.pinnedSessionIds.filter((x: string) => x !== id)
     },
   }
-  const get = (name) => {
+  const get = (name: string): any => {
     if (name === 'sessions') return sessionsStore
-    if (name === 'agents') return { get: (id) => (liveIds.includes(id) ? { id } : undefined) }
+    if (name === 'agents') return { get: (id: string) => (liveIds.includes(id) ? { id } : undefined) }
     if (name === 'sessionPersistence') return persistence
     if (name === 'storageDomain') return { get: () => ({ table: () => table }) }
     if (name === 'workspaceRegistry') return registry
     return undefined
   }
-  const ctx = {
-    effect(callback) { const dispose = callback(); return () => {} },
+  const ctx: any = {
+    effect(callback: () => unknown) { callback(); return () => {} },
     logger: { warn: () => {}, info: () => {}, error: () => {} },
-    emit(event, ...args) { calls.emitted.push([event, ...args]) },
+    emit(event: string, ...args: unknown[]) { calls.emitted.push([event, ...args]) },
     get,
-    inject(names, callback) {
+    inject(names: string[], callback: (scoped: any) => void) {
       calls.injected.push(names)
       callback({ sessionPersistence: persistence, get, logger: ctx.logger, emit: ctx.emit, effect: ctx.effect })
     },
-    async waterfall(name, request, next) {
+    async waterfall(name: string, request: unknown, _next: () => Promise<unknown>) {
       calls.waterfall.push({ name, request })
       if (removeThrows) throw new Error('provider failed')
       return activity
     },
-    connection: { fetch: { register(route) { calls.route = route; return async () => {} } } },
+    connection: { fetch: { register(route: any) { calls.route = route; return async () => {} } } },
   }
   return { ctx, calls, registry, persistence }
 }
 
-function install(ctx) {
-  let captured
+function install(ctx: any): any {
+  let captured: any
   const original = ctx.connection.fetch.register
-  ctx.connection.fetch.register = (route) => { captured = route; return original(route) }
+  ctx.connection.fetch.register = (route: any) => { captured = route; return original(route) }
   plugin.apply(ctx)
   ctx.connection.fetch.register = original
   return captured
 }
 
-async function post(route, payload) {
+async function post(route: any, payload: unknown): Promise<{ status: number; body: any }> {
   const request = new Request('http://127.0.0.1/api/session-delete/delete', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -133,7 +138,7 @@ async function post(route, payload) {
 const work = await fs.mkdtemp(path.join(os.tmpdir(), 'session-delete-test-'))
 const project = path.join(work, '--D-code-test--')
 
-async function makeSessionDir(id, extra = {}) {
+async function makeSessionDir(id: string, extra: Record<string, string> = {}): Promise<{ dir: string; location: { kind: string; path: string } }> {
   const dir = path.join(project, id)
   await fs.mkdir(dir, { recursive: true })
   await fs.writeFile(path.join(dir, 'session.v4.jsonl.zstd'), 'current')
@@ -365,20 +370,20 @@ async function makeSessionDir(id, extra = {}) {
 
 // N: reconcileLeftovers cleans ghosts, orphan cache rows, stale marks, and accounting.
 {
-  const deleted = []
-  const emitted = []
-  const detached = []
-  const unarchived = []
-  const unpinned = []
-  const ctx = {
+  const deleted: string[] = []
+  const emitted: any[] = []
+  const detached: string[] = []
+  const unarchived: string[] = []
+  const unpinned: string[] = []
+  const ctx: any = {
     sessionPersistence: {
-      async stat(id) {
+      async stat(id: string): Promise<unknown> {
         if (id === 'ghost' || id === 'orphan-cache' || id === 'stale-archive' || id === 'stale-pin') return undefined
         return { header: { id } }
       },
     },
     logger: { warn: () => {}, info: () => {} },
-    get(name) {
+    get(name: string): any {
       if (name === 'sessions') {
         return {
           list: () => [
@@ -387,7 +392,7 @@ async function makeSessionDir(id, extra = {}) {
             { id: 'alive', seq: 3, eventAt: () => ({ time: Date.now() - 3600000 }) },
             { id: 'just-started', seq: 2, eventAt: () => ({ time: Date.now() }) },
           ],
-          get: (id) => ['ghost', 'fresh-blank', 'alive', 'just-started'].includes(id) ? { id } : undefined,
+          get: (id: string) => (['ghost', 'fresh-blank', 'alive', 'just-started'].includes(id) ? { id } : undefined),
         }
       }
       if (name === 'storageDomain') {
@@ -395,7 +400,7 @@ async function makeSessionDir(id, extra = {}) {
           get: () => ({
             table: () => ({
               keys: () => ['ghost', 'orphan-cache', 'alive', 'fresh-blank', 'stale-archive'][Symbol.iterator](),
-              async delete(key) { deleted.push(key); return true },
+              async delete(key: string): Promise<boolean> { deleted.push(key); return true },
             }),
           }),
         }
@@ -405,16 +410,16 @@ async function makeSessionDir(id, extra = {}) {
         return {
           archivedSessionIds: ['ghost', 'stale-archive', 'alive', 'stale-pin'],
           pinnedSessionIds: ['stale-pin', 'alive'],
-          list: () => [{ id: 'ws', async detachSession(id) { detached.push(id) } }],
-          async unarchiveSession(id) { unarchived.push(id) },
-          async unpinSession(id) { unpinned.push(id) },
+          list: () => [{ id: 'ws', async detachSession(id: string): Promise<void> { detached.push(id) } }],
+          async unarchiveSession(id: string): Promise<void> { unarchived.push(id) },
+          async unpinSession(id: string): Promise<void> { unpinned.push(id) },
         }
       }
       return undefined
     },
-    emit(event, ...args) { emitted.push([event, ...args]) },
+    emit(event: string, ...args: unknown[]) { emitted.push([event, ...args]) },
   }
-  const summary = await plugin.reconcileLeftovers(ctx)
+  const summary = await plugin.reconcileLeftovers(ctx, { orphans: true })
   check('N: ghost row broadcast', () => assert.deepEqual(emitted, [['api-session/removed', 'ghost']]))
   check('N: ghost cache row dropped', () => assert.equal(deleted.includes('ghost'), true))
   check('N: orphan cache row dropped', () => assert.equal(deleted.includes('orphan-cache'), true))
@@ -435,4 +440,4 @@ async function makeSessionDir(id, extra = {}) {
 
 await fs.rm(work, { recursive: true, force: true })
 console.log(results.join('\n'))
-process.exit(results.some(line => line.startsWith('FAIL')) ? 1 : 0)
+process.exit(results.some((line) => line.startsWith('FAIL')) ? 1 : 0)

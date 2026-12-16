@@ -12,6 +12,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: node --check index.js
-      - run: node --check client.js
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      # `npm test` builds first, then runs the Host and browser harnesses against lib/.
       - run: npm test

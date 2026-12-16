@@ -1,10 +1,12 @@
 {
   "name": "@deslrey/dsh-session-delete",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "description": "Delete a session together with the local data stored for it",
   "license": "MIT",
   "author": "deslrey",
   "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/types/server/index.d.ts",
   "homepage": "https://github.com/deslrey/dsh-session-delete#readme",
   "repository": {
     "type": "git",
@@ -22,31 +24,59 @@
     "session-management"
   ],
   "exports": {
-    ".": "./index.js",
-    "./client": "./client.js",
+    ".": {
+      "types": "./lib/types/server/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "types": "./lib/types/client/index.d.ts",
+      "default": "./lib/client.js"
+    },
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
   "files": [
-    "index.js",
-    "client.js",
-    "cordis.patch.yml",
-    "locale/*.json",
+    "lib/index.js",
+    "lib/client.js",
+    "lib/types/**/*.d.ts",
+    "locale",
     "icon.svg",
+    "cordis.patch.yml",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test/host.mjs && node test/client.mjs"
+    "build": "tsdown && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node tests/host.test.ts && node tests/client.test.ts",
+    "prepack": "npm run build"
   },
   "engines": {
+    "node": ">=24",
     "dsh": "^0.3.0-rc.2"
+  },
+  "peerDependencies": {
+    "react": "^18.3.1 || ^19.3.1"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@types/node": "24.19.5",
+    "@types/react": "~19.3.3",
+    "react": "^19.3.1",
+    "tsdown": "0.23.10",
+    "typescript": "6.0.3"
   },
   "publishConfig": {
     "access": "public"
   },
   "dsh": {
+    "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
