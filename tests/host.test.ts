@@ -368,6 +368,23 @@ async function makeSessionDir(id: string, extra: Record<string, string> = {}): P
   check('M: malformed suppress is 400', async () => assert.equal((await post(route, { action: 'suppress', sessionIds: 'x' })).status, 400))
 }
 
+// O: Cordis throws on property access for a service the context did not inject;
+// the optional persistence read must go through get(), not a property.
+{
+  const { dir, location } = await makeSessionDir('session-o')
+  const { ctx } = makeCtx({ snapshots: { 'session-o': { header: { id: 'session-o' }, location } } })
+  Object.defineProperty(ctx, 'sessionPersistence', {
+    configurable: true,
+    get() { throw new Error('cannot get property "sessionPersistence" without inject') },
+  })
+  const route = install(ctx)
+  const answer = await post(route, { sessionId: 'session-o' })
+  check('O: delete reads the optional service through get()', () => assert.equal(answer.body.ok, true))
+  check('O: session removed', () => assert.equal(existsSync(dir), false))
+  const listed = await post(route, { action: 'ghosts' })
+  check('O: ghosts reads the optional service through get()', () => assert.equal(listed.body.ok, true))
+}
+
 // N: reconcileLeftovers cleans ghosts, orphan cache rows, stale marks, and accounting.
 {
   const deleted: string[] = []

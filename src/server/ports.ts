@@ -124,15 +124,15 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 /**
  * Read the Session persistence service.
  *
- * A scoped context created by `ctx.inject(['sessionPersistence'], …)` carries
- * the service as a property; the main context answers it through `get`. Both
- * are checked so reconciliation works from either.
+ * Uses `get` only: on a Cordis context, reading a service as a property without
+ * injecting it throws (`cannot get property "sessionPersistence" without
+ * inject`), while `get` is the documented optional read. The scoped context
+ * created by `ctx.inject(['sessionPersistence'], …)` answers through `get` too.
  * @param host - Host context.
  * @returns the service, or undefined when this deployment has none.
  */
 export function getSessionPersistence(host: HostContextLike): SessionPersistenceLike | undefined {
-  const carried = (host as { readonly sessionPersistence?: unknown }).sessionPersistence
-  const value = carried !== undefined ? carried : host.get('sessionPersistence')
+  const value = host.get('sessionPersistence')
   return isRecord(value) && typeof value.stat === 'function'
     ? (value as unknown as SessionPersistenceLike)
     : undefined
