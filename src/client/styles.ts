@@ -49,6 +49,31 @@ const RULES: readonly string[] = [
   '.dsh-sd-button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}',
   '.dsh-sd-button:disabled{cursor:not-allowed;opacity:.4}',
   '.dsh-sd-button--danger:not(:disabled){color:var(--dsw-alias-state-error-primary)}',
+  /* Multi-select: neutral menu row, leading checkbox + hover-strip fallback, floating batch bar. */
+  '.dsh-sd-row--neutral{color:var(--dsw-alias-label-primary)}',
+  '.dsh-sd-row--neutral:hover,.dsh-sd-row--neutral:focus-visible{',
+  'background:var(--dsw-alias-interactive-bg-hover)}',
+  '.dsh-sd-pick-leading{display:inline-flex;align-items:center;justify-content:center;width:16px;height:20px}',
+  '.dsh-sd-pick-action{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px}',
+  '.dsh-sd-check{width:14px;height:14px;margin:0;padding:0;cursor:pointer;',
+  'accent-color:var(--dsw-alias-state-info-primary,#4a65e8)}',
+  /* The hover-strip fallback only shows when the leading cell was not rendered. */
+  '[data-row-key^="session:"]:has([data-dsh-session-delete="batch-pick"][data-seat="leading"]) .dsh-sd-pick-action{display:none}',
+  '.dsh-sd-batch{pointer-events:auto;position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:900;',
+  'display:flex;align-items:center;gap:8px;max-width:calc(100vw - 32px);flex-wrap:wrap;padding:8px 12px;',
+  'border-radius:var(--dsw-radius-panel);background:var(--dsw-alias-bg-layer-2);',
+  'border:.5px solid var(--dsw-alias-border-l2);box-shadow:var(--dsw-elevation-prominent);',
+  'font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}',
+  '.dsh-sd-batch-count{font-weight:500;white-space:nowrap}',
+  '.dsh-sd-batch-hint{color:var(--dsw-alias-label-secondary);white-space:nowrap}',
+  '.dsh-sd-batch .dsh-sd-button{height:30px;padding:0 10px;font-size:13px;line-height:20px}',
+  '.dsh-sd-batch-list{box-sizing:border-box;margin:0;padding:0 24px;list-style:none;display:flex;flex-direction:column;',
+  'gap:4px;max-height:180px;overflow:auto}',
+  '.dsh-sd-batch-item{display:flex;align-items:baseline;gap:8px;font-size:13px;line-height:20px;',
+  'color:var(--dsw-alias-label-primary)}',
+  '.dsh-sd-batch-item-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+  '.dsh-sd-batch-reason{flex:none;color:var(--dsw-alias-label-secondary)}',
+  '.dsh-sd-note{margin:0;padding:0 24px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}',
 ]
 
 /** The complete stylesheet text. */

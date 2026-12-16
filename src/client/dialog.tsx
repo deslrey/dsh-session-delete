@@ -1,14 +1,23 @@
 /**
- * The confirmation dialog, rendered into the frame-wide overlay layer.
+ * The confirmation dialog, rendered into the frame-wide overlay layer. It
+ * serves both the single-Session delete and the multi-select batch delete.
  *
  * It mirrors the shipped Workspace-removal dialog: a cancel-first footer, a
  * danger-coloured destructive button, a `status` line while working, and an
  * `alert` line for failures. Running work keeps its explanation and offers no
- * doomed retry from behind the modal. A successful delete closes the dialog; a
- * retained Session leaves a notice that explains the one remaining in-memory
- * copy instead of refreshing the list (a refresh would only restore its row).
+ * doomed retry from behind the modal.
+ *
+ * A single successful delete closes the dialog; a retained Session leaves a
+ * notice that explains the one remaining in-memory copy instead of refreshing
+ * the list (a refresh would only restore its row). A batch deletes the picked
+ * Sessions one by one, shows progress, and then reports what happened:
+ * successes leave the selection, failures stay selected for a retry and are
+ * listed with their reason.
  */
 import * as React from 'react'
+import type { DeleteAnswer } from '../shared/protocol.js'
+import { exitBatch, removeBatchPick, retainBatchPicks } from './batch.js'
+import type { BatchTarget, SingleTarget } from './store.js'
 import type { ClientSessionsService } from './context.js'
 import type { Translate } from './copy.js'
 import { knownGhosts } from './ghosts.js'
@@ -18,23 +27,63 @@ import { setConfirmTarget, useConfirmTarget } from './store.js'
 
 type ViewStatus = 'idle' | 'busy' | 'blocked' | 'failed'
 
+/** Why one item of a batch was not deleted. */
+type BatchFailureReason = 'busy' | 'timeout' | 'failed'
+
+interface BatchFailure {
+  readonly title: string
+  readonly reason: BatchFailureReason
+}
+
 interface ViewState {
   readonly nonce: number | null
   readonly status: ViewStatus
   readonly message: 'timeout' | null
+  /** Progress of a running batch: how many items have completed and how many there are. */
+  readonly progress?: {
+    readonly done: number
+    readonly total: number
+  }
 }
 
 interface Lingering {
   readonly title: string
   readonly text: string
+  /** Failed batch items, listed with their reason. */
+  readonly details?: readonly BatchFailure[]
+  /** A second paragraph: pending in-memory copies, or a failed list refresh. */
+  readonly note?: string
 }
 
 /** Props the host composes for the overlay: locale translator and the plugin's Session service. */
 export interface SessionDeleteDialogProps {
   /** Translator under the plugin's locale namespace. */
   readonly t: Translate
-  /** Client Session service used to refresh the list after a cold delete. */
+  /** Client Session service used to refresh the list after deleting. */
   readonly sessions?: ClientSessionsService
+}
+
+/**
+ * Render one Session title safely: an untitled Session gets a readable label
+ * instead of an empty string.
+ * @param t - translator.
+ * @param title - captured title, possibly empty.
+ * @returns the label to show.
+ */
+function titleLabel(t: Translate, title: string): string {
+  return title === '' ? t('batch.untitled') : title
+}
+
+/**
+ * Localized short reason for one failed batch item.
+ * @param t - translator.
+ * @param reason - failure kind.
+ * @returns the short label shown beside the title.
+ */
+function reasonLabel(t: Translate, reason: BatchFailureReason): string {
+  if (reason === 'busy') return t('batch.reason.busy')
+  if (reason === 'timeout') return t('batch.reason.timeout')
+  return t('batch.reason.failed')
 }
 
 /**
@@ -50,6 +99,8 @@ export function SessionDeleteDialog({ t, sessions }: SessionDeleteDialogProps): 
   const cancelRef = React.useRef<HTMLButtonElement | null>(null)
   const dialogRef = React.useRef<HTMLDivElement | null>(null)
 
+  const single = target !== undefined && target.kind === 'single' ? target : undefined
+  const batch = target !== undefined && target.kind === 'batch' ? target : undefined
   const open = target !== undefined || lingering !== null
   // A state entry belongs to exactly one arming: a newer target starts idle.
   const status: ViewStatus = target !== undefined && view.nonce === target.nonce ? view.status : 'idle'
@@ -63,11 +114,9 @@ export function SessionDeleteDialog({ t, sessions }: SessionDeleteDialogProps): 
     setLingering(null)
   }
 
-  const confirm = async (): Promise<void> => {
-    // `target` is read once: a newer arming while the request runs must not
-    // redirect the result. Closing during `busy` is disabled in the UI.
-    if (target === undefined || busy || blocked) return
-    const { sessionId, nonce } = target
+  /** Delete one Session captured from the row menu. */
+  const confirmSingle = async (armed: SingleTarget): Promise<void> => {
+    const { sessionId, nonce } = armed
     setView({ nonce, status: 'busy', message: null })
     try {
       const result = await requestDelete(sessionId)
@@ -77,6 +126,7 @@ export function SessionDeleteDialog({ t, sessions }: SessionDeleteDialogProps): 
         // a retained Agent keeps the session in memory until this run ends.
         const pendingRestart = result.ok === true && result.pendingRestart === true
         if (pendingRestart) knownGhosts.add(sessionId)
+        removeBatchPick(sessionId)
         // A retained session is removed from every list by the Host's removal
         // broadcast; refreshing would only add its memory copy back.
         setConfirmTarget(undefined)
@@ -105,6 +155,91 @@ export function SessionDeleteDialog({ t, sessions }: SessionDeleteDialogProps): 
       console.warn('[session-delete] delete request failed:', error)
       setView({ nonce, status: 'failed', message: null })
     }
+  }
+
+  /**
+   * Delete the picked Sessions one by one. A failure does not stop the rest;
+   * failed items stay selected and are reported with their reason. The list is
+   * refreshed once at the end unless a retained session makes that unhelpful.
+   */
+  const confirmBatch = async (armed: BatchTarget): Promise<void> => {
+    const { items, nonce } = armed
+    const total = items.length
+    setView({ nonce, status: 'busy', message: null, progress: { done: 0, total } })
+    const failures: BatchFailure[] = []
+    const failedIds: string[] = []
+    let deleted = 0
+    let pendingRestart = 0
+
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index]
+      if (item === undefined) continue
+      let outcome: DeleteAnswer | undefined
+      try {
+        outcome = await requestDelete(item.sessionId)
+      } catch (error) {
+        const timeout = error instanceof Error && error.name === 'AbortError'
+        failedIds.push(item.sessionId)
+        failures.push({ title: titleLabel(t, item.title), reason: timeout ? 'timeout' : 'failed' })
+        if (timeout) console.warn('[session-delete] batch delete item timed out:', item.sessionId)
+        else console.warn('[session-delete] batch delete item failed:', item.sessionId, error)
+      }
+      if (outcome !== undefined) {
+        // `not-found` means the local data is already gone: the goal holds.
+        if (outcome.ok === true || (outcome.ok === false && outcome.reason === 'not-found')) {
+          deleted += 1
+          if (outcome.ok === true && outcome.pendingRestart === true) {
+            knownGhosts.add(item.sessionId)
+            pendingRestart += 1
+          }
+        } else {
+          failedIds.push(item.sessionId)
+          failures.push({
+            title: titleLabel(t, item.title),
+            reason: outcome.reason === 'busy' ? 'busy' : 'failed',
+          })
+          console.warn('[session-delete] batch delete refused:', item.sessionId, outcome.reason, outcome.message)
+        }
+      }
+      setView({ nonce, status: 'busy', message: null, progress: { done: index + 1, total } })
+    }
+
+    setConfirmTarget(undefined)
+    if (failedIds.length > 0) retainBatchPicks(failedIds)
+    else exitBatch()
+
+    // A retained session is removed by the Host's broadcast; refreshing would
+    // restore its row until the page watcher suppressed it again.
+    let refreshNote: string | undefined
+    if (pendingRestart === 0) {
+      try {
+        await sessions?.refresh()
+      } catch {
+        refreshNote = t('dialog.refreshFailed')
+      }
+    }
+    const notes: string[] = []
+    if (pendingRestart > 0) notes.push(t('batch.dialog.pendingRestart', { n: String(pendingRestart) }))
+    if (refreshNote !== undefined) notes.push(refreshNote)
+
+    const result: { title: string; text: string; details?: readonly BatchFailure[]; note?: string } = failedIds.length === 0
+      ? { title: t('batch.dialog.doneTitle'), text: t('batch.dialog.done', { n: String(deleted) }) }
+      : {
+        title: t('batch.dialog.partialTitle'),
+        text: t('batch.dialog.partial', { done: String(deleted), failed: String(failedIds.length) }),
+        details: failures,
+      }
+    if (notes.length > 0) result.note = notes.join(' ')
+    setLingering(result)
+  }
+
+  const confirm = async (): Promise<void> => {
+    if (target === undefined || busy || blocked) return
+    if (target.kind === 'batch') {
+      await confirmBatch(target)
+      return
+    }
+    await confirmSingle(target)
   }
 
   // Auto-focus the safe action on open, keep Tab inside the card, and close
@@ -143,18 +278,30 @@ export function SessionDeleteDialog({ t, sessions }: SessionDeleteDialogProps): 
 
   if (!open) return null
 
-  const title = target !== undefined ? target.title : ''
-  const dialogTitle = lingering !== null ? lingering.title : t('dialog.title')
+  const title = single !== undefined ? single.title : ''
+  const dialogTitle = lingering !== null
+    ? lingering.title
+    : batch !== undefined
+      ? t('batch.dialog.title', { n: String(batch.items.length) })
+      : t('dialog.title')
   const description = lingering !== null
     ? null
-    : title === ''
-      ? t('dialog.descNoTitle')
-      : t('dialog.desc', { title })
+    : batch !== undefined
+      ? t('batch.dialog.desc', { n: String(batch.items.length) })
+      : title === ''
+        ? t('dialog.descNoTitle')
+        : t('dialog.desc', { title })
 
   const body = lingering !== null
     ? <div className="dsh-sd-status" role="status">{lingering.text}</div>
     : busy
-      ? <div className="dsh-sd-status" role="status">{t('dialog.deleting')}</div>
+      ? (
+        <div className="dsh-sd-status" role="status">
+          {batch !== undefined
+            ? t('batch.dialog.progress', { done: String(view.progress?.done ?? 0), total: String(batch.items.length) })
+            : t('dialog.deleting')}
+        </div>
+      )
       : blocked
         ? <div className="dsh-sd-problem" role="alert">{t('dialog.blocked')}</div>
         : failed
@@ -178,9 +325,42 @@ export function SessionDeleteDialog({ t, sessions }: SessionDeleteDialogProps): 
         disabled={busy || blocked}
         onClick={() => { void confirm() }}
       >
-        {t('dialog.confirm')}
+        {batch !== undefined ? t('batch.dialog.confirm', { n: String(batch.items.length) }) : t('dialog.confirm')}
       </button>,
     ]
+
+  // The picked Sessions, named before the irreversible step.
+  const selectionList = batch !== undefined && lingering === null
+    ? (
+      <ul className="dsh-sd-batch-list">
+        {batch.items.map((item) => (
+          <li key={item.sessionId} className="dsh-sd-batch-item">
+            <span className="dsh-sd-batch-item-title" title={item.title === '' ? undefined : item.title}>
+              {titleLabel(t, item.title)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    )
+    : null
+
+  // Failed items after a batch, each with its reason.
+  const resultDetails = lingering?.details !== undefined && lingering.details.length > 0
+    ? (
+      <ul className="dsh-sd-batch-list">
+        {lingering.details.map((detail, index) => (
+          <li key={`${String(index)}-${detail.title}`} className="dsh-sd-batch-item">
+            <span className="dsh-sd-batch-item-title" title={detail.title}>{detail.title}</span>
+            <span className="dsh-sd-batch-reason">{reasonLabel(t, detail.reason)}</span>
+          </li>
+        ))}
+      </ul>
+    )
+    : null
+
+  const resultNote = lingering?.note !== undefined && lingering.note !== ''
+    ? <p className="dsh-sd-note">{lingering.note}</p>
+    : null
 
   return (
     <div className="dsh-sd-layer" role="presentation">
@@ -207,7 +387,10 @@ export function SessionDeleteDialog({ t, sessions }: SessionDeleteDialogProps): 
           </button>
         </div>
         {description === null ? null : <p id="dsh-session-delete-desc" className="dsh-sd-description">{description}</p>}
+        {selectionList}
         {body === null ? null : <div className="dsh-sd-body">{body}</div>}
+        {resultDetails}
+        {resultNote}
         <div className="dsh-sd-footer">{buttons}</div>
       </div>
     </div>

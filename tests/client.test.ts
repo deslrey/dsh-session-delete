@@ -161,8 +161,12 @@ function loadPlugin(options: any = {}): any {
     return template.replace(/\{(\w+)\}/g, (_: string, name: string) => String(values[name] ?? ''))
   }
   const rowRegistration = registrations.find((entry) => entry.options.name === 'sidebar.workspaces.session.menu.item')
-  const dialogRegistration = registrations.find((entry) => entry.options.name === 'shell.overlay')
+  const dialogRegistration = registrations.find((entry) => entry.options.id === 'session-delete-confirm')
+  const barRegistration = registrations.find((entry) => entry.options.id === 'session-delete-batch')
+  const leadingRegistration = registrations.find((entry) => entry.options.id === 'session-delete-pick-leading')
+  const actionRegistration = registrations.find((entry) => entry.options.id === 'session-delete-pick-action')
   const openConfirm = rowRegistration.options.inject().openConfirm
+  const openBatchConfirm = barRegistration.options.inject().openBatchConfirm
   const renderDialog = (): any => runtime.render(dialogRegistration.component, { t, sessions: provided })
   const renderRow = (): any => runtime.render(rowRegistration.component, {
     sessionId: 'session-abc',
@@ -171,6 +175,9 @@ function loadPlugin(options: any = {}): any {
     t,
     openConfirm,
   })
+  const renderBar = (): any => runtime.render(barRegistration.component, { t, openBatchConfirm })
+  const renderPickLeading = (sessionId: string): any => runtime.render(leadingRegistration.component, { t, sessionId })
+  const renderPickAction = (sessionId: string, displayTitle?: string): any => runtime.render(actionRegistration.component, { t, sessionId, displayTitle })
   const arm = (): any => {
     openConfirm({ sessionId: 'session-abc', title: '请求协助解决问题' })
     return renderDialog()
@@ -184,7 +191,9 @@ function loadPlugin(options: any = {}): any {
   }
   return {
     registrations, dictionaries, calls, provided, ctx, setList, rowRegistration, dialogRegistration,
-    openConfirm, renderDialog, renderRow, arm, confirmAndSettle, t,
+    barRegistration, leadingRegistration, actionRegistration,
+    openConfirm, openBatchConfirm, renderDialog, renderRow, renderBar, renderPickLeading, renderPickAction,
+    arm, confirmAndSettle, t,
     setHandler: (next: (payload: any) => Promise<any>) => { handler = next },
   }
 }
@@ -205,9 +214,21 @@ function textOf(element: any): string {
   if (Array.isArray(element)) return element.map(textOf).join('')
   return (element.children ?? []).map(textOf).join('')
 }
-const buttons = (tree: any): any[] => findAll(tree, (node) => node.type === 'button')
 const byClass = (tree: any, name: string): any[] => findAll(tree, (node) => typeof node.props?.className === 'string'
   && node.props.className.split(' ').includes(name))
+
+/** Simulate a checkbox click: `onClick` carries Shift, `onChange` applies the pick. */
+function tickCheckbox(tree: any, options: { shift?: boolean } = {}): void {
+  const input = findAll(tree, (node) => node.type === 'input')[0]
+  assert.ok(input !== undefined, 'a checkbox is rendered')
+  input.props.onClick({ stopPropagation() {}, shiftKey: options.shift === true })
+  input.props.onChange()
+}
+
+/** Enter multi-select mode through the row menu's "Multi-select" row. */
+function enterBatch(app: any): void {
+  byClass(app.renderRow(), 'dsh-sd-row--neutral')[0].props.onClick()
+}
 
 // --- the main instance ---------------------------------------------------------
 const app = loadPlugin()
@@ -223,7 +244,9 @@ await check('registers dictionaries, row, dialog, and asks for existing ghosts',
 await check('the row captures the Session and the dialog states the consequences', () => {
   const tree = app.renderRow()
   assert.match(textOf(tree), /Delete session/)
-  buttons(tree)[0].props.onClick()
+  assert.equal(byClass(tree, 'dsh-sd-row').length, 2)
+  assert.match(textOf(tree), /Multi-select/)
+  byClass(tree, 'dsh-sd-row--danger')[0].props.onClick()
   const dialog = app.renderDialog()
   const card = byClass(dialog, 'dsh-sd-dialog')[0]
   assert.equal(card.props['aria-modal'], 'true')
@@ -329,7 +352,222 @@ await check('a page without the sessions catalog still mounts the UI', async () 
     sessions: {},
   }
   factory.apply(ctx)
-  assert.equal(registrations.length, 2)
+  assert.equal(registrations.length, 5)
+})
+
+// --- multi-select and batch delete ---------------------------------------------
+await check('multi-select mode shows row checkboxes, supports a Shift range, clears, and exits', async () => {
+  const batchApp = loadPlugin()
+  batchApp.setList({
+    ids: ['session-a', 'session-b', 'session-c'],
+    byId: { 'session-a': { title: 'Alpha' }, 'session-b': { title: 'Beta' }, 'session-c': { title: 'Gamma' } },
+    phase: 'ready', projectionsBySession: {},
+  })
+  await flush()
+  // Before entering the mode, neither checkbox seat renders.
+  assert.equal(batchApp.renderPickLeading('session-a'), null)
+  assert.equal(batchApp.renderPickAction('session-b', 'Beta'), null)
+
+  // The row menu enters multi-select mode.
+  enterBatch(batchApp)
+  assert.match(textOf(batchApp.renderRow()), /Exit multi-select/)
+
+  // Tick A, then Shift+click C: the range A..C is added in catalog order.
+  tickCheckbox(batchApp.renderPickLeading('session-a'))
+  tickCheckbox(batchApp.renderPickLeading('session-c'), { shift: true })
+  let bar = batchApp.renderBar()
+  assert.match(textOf(bar), /3 selected/)
+  assert.equal(byClass(bar, 'dsh-sd-batch-clear').length, 1)
+
+  // The hover-strip fallback checkbox exists and reflects the pick.
+  const fallbackInput = findAll(batchApp.renderPickAction('session-b', 'Beta'), (node) => node.type === 'input')[0]
+  assert.equal(fallbackInput.props.checked, true)
+
+  // Clear keeps the mode on; exit leaves it.
+  byClass(bar, 'dsh-sd-batch-clear')[0].props.onClick()
+  bar = batchApp.renderBar()
+  assert.match(textOf(bar), /Tick sessions/)
+  assert.equal(byClass(bar, 'dsh-sd-batch-delete')[0].props.disabled, true)
+  byClass(bar, 'dsh-sd-batch-exit')[0].props.onClick()
+  assert.equal(batchApp.renderBar(), null)
+  assert.equal(batchApp.renderPickLeading('session-a'), null)
+
+  // The menu entry toggles the mode too: its second click leaves.
+  enterBatch(batchApp)
+  tickCheckbox(batchApp.renderPickLeading('session-a'))
+  assert.match(textOf(batchApp.renderRow()), /Exit multi-select/)
+  enterBatch(batchApp)
+  assert.equal(batchApp.renderBar(), null)
+})
+
+await check('a batch delete confirms, shows progress, deletes each session in order, refreshes, and exits', async () => {
+  const batchApp = loadPlugin()
+  batchApp.setList({
+    ids: ['session-a', 'session-b'],
+    byId: { 'session-a': { title: 'Alpha' }, 'session-b': { title: 'Beta' } },
+    phase: 'ready', projectionsBySession: {},
+  })
+  await flush()
+  enterBatch(batchApp)
+  tickCheckbox(batchApp.renderPickLeading('session-a'))
+  tickCheckbox(batchApp.renderPickLeading('session-b'))
+
+  // Hold the second delete so the in-flight progress line can be observed.
+  let release: (() => void) | undefined
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  batchApp.setHandler(async (payload: any) => {
+    if (payload.action === 'delete' && payload.sessionId === 'session-b') await gate
+    return { ok: true, pendingRestart: false }
+  })
+  batchApp.calls.length = 0
+  batchApp.provided.refreshCount = 0
+
+  byClass(batchApp.renderBar(), 'dsh-sd-batch-delete')[0].props.onClick()
+  const dialog = batchApp.renderDialog()
+  assert.match(textOf(dialog), /Delete 2 sessions\?/)
+  assert.match(textOf(dialog), /Alpha/)
+  assert.match(textOf(dialog), /Beta/)
+  assert.equal(byClass(dialog, 'dsh-sd-button').length, 2)
+
+  byClass(dialog, 'dsh-sd-button--danger')[0].props.onClick()
+  await flush()
+  assert.match(textOf(batchApp.renderDialog()), /Deleting 1\/2…/)
+  release?.()
+  await flush()
+
+  const after = batchApp.renderDialog()
+  assert.match(textOf(after), /Batch delete finished/)
+  assert.match(textOf(after), /Deleted 2 sessions\./)
+  const deletes = batchApp.calls.filter((call: any) => call.payload.action === 'delete')
+  assert.deepEqual(deletes.map((call: any) => call.payload.sessionId), ['session-a', 'session-b'])
+  assert.equal(batchApp.provided.refreshCount, 1)
+  assert.equal(batchApp.renderBar(), null)
+  byClass(after, 'dsh-sd-button')[0].props.onClick()
+  assert.equal(batchApp.renderDialog(), null)
+})
+
+await check('a busy or timed-out item does not stop the batch, stays selected, and can be retried', async () => {
+  const batchApp = loadPlugin()
+  batchApp.setList({
+    ids: ['session-a', 'session-b', 'session-c'],
+    byId: { 'session-a': { title: 'Alpha' }, 'session-b': { title: 'Beta' }, 'session-c': { title: 'Gamma' } },
+    phase: 'ready', projectionsBySession: {},
+  })
+  await flush()
+  enterBatch(batchApp)
+  tickCheckbox(batchApp.renderPickLeading('session-a'))
+  tickCheckbox(batchApp.renderPickLeading('session-b'))
+  tickCheckbox(batchApp.renderPickLeading('session-c'))
+
+  batchApp.setHandler(async (payload: any) => {
+    if (payload.action !== 'delete') return { ok: true, ghosts: [] }
+    if (payload.sessionId === 'session-b') return { ok: false, reason: 'busy', activity: ['turn'] }
+    if (payload.sessionId === 'session-c') {
+      const error = new Error('aborted')
+      error.name = 'AbortError'
+      throw error
+    }
+    return { ok: true, pendingRestart: false }
+  })
+  batchApp.provided.refreshCount = 0
+  batchApp.calls.length = 0
+
+  byClass(batchApp.renderBar(), 'dsh-sd-batch-delete')[0].props.onClick()
+  byClass(batchApp.renderDialog(), 'dsh-sd-button--danger')[0].props.onClick()
+  await flush()
+
+  const after = batchApp.renderDialog()
+  assert.match(textOf(after), /Some sessions were not deleted/)
+  assert.match(textOf(after), /Deleted 1; not deleted: 2\./)
+  assert.match(textOf(after), /Beta/)
+  assert.match(textOf(after), /work in progress/)
+  assert.match(textOf(after), /Gamma/)
+  assert.match(textOf(after), /request timed out/)
+  assert.equal(batchApp.provided.refreshCount, 1)
+  byClass(after, 'dsh-sd-button')[0].props.onClick()
+  assert.equal(batchApp.renderDialog(), null)
+  assert.match(textOf(batchApp.renderBar()), /2 selected/)
+
+  // Retry only the two failures.
+  batchApp.setHandler(async () => ({ ok: true, pendingRestart: false }))
+  batchApp.calls.length = 0
+  byClass(batchApp.renderBar(), 'dsh-sd-batch-delete')[0].props.onClick()
+  const retryDialog = batchApp.renderDialog()
+  assert.match(textOf(retryDialog), /Delete 2 sessions\?/)
+  assert.match(textOf(retryDialog), /Beta/)
+  assert.match(textOf(retryDialog), /Gamma/)
+  byClass(retryDialog, 'dsh-sd-button--danger')[0].props.onClick()
+  await flush()
+  const done = batchApp.renderDialog()
+  assert.match(textOf(done), /Batch delete finished/)
+  assert.match(textOf(done), /Deleted 2 sessions\./)
+  assert.equal(batchApp.renderBar(), null)
+  byClass(done, 'dsh-sd-button')[0].props.onClick()
+})
+
+await check('a retained batch item is remembered as a ghost and the list is not refreshed', async () => {
+  const batchApp = loadPlugin()
+  batchApp.setList({
+    ids: ['session-a', 'session-b'],
+    byId: { 'session-a': { title: 'Alpha' }, 'session-b': { title: 'Beta' } },
+    phase: 'ready', projectionsBySession: {},
+  })
+  await flush()
+  enterBatch(batchApp)
+  tickCheckbox(batchApp.renderPickLeading('session-a'))
+  tickCheckbox(batchApp.renderPickLeading('session-b'))
+
+  batchApp.setHandler(async (payload: any) => payload.action === 'delete' ? { ok: true, pendingRestart: true } : { ok: true, ghosts: [] })
+  batchApp.provided.refreshCount = 0
+  batchApp.calls.length = 0
+  byClass(batchApp.renderBar(), 'dsh-sd-batch-delete')[0].props.onClick()
+  byClass(batchApp.renderDialog(), 'dsh-sd-button--danger')[0].props.onClick()
+  await flush()
+
+  const after = batchApp.renderDialog()
+  assert.match(textOf(after), /Batch delete finished/)
+  assert.match(textOf(after), /2 still keep an in-memory copy during this run; it is cleared when the app restarts\./)
+  assert.equal(batchApp.provided.refreshCount, 0)
+  assert.equal(batchApp.renderBar(), null)
+  byClass(after, 'dsh-sd-button')[0].props.onClick()
+
+  // A later refresh that restores the rows is suppressed for both ghosts.
+  batchApp.calls.length = 0
+  batchApp.setList({
+    ids: ['session-a', 'session-b'],
+    byId: { 'session-a': { title: 'Alpha' }, 'session-b': { title: 'Beta' } },
+    phase: 'ready', projectionsBySession: {},
+  })
+  await flush()
+  const suppress = batchApp.calls.filter((call: any) => call.payload.action === 'suppress')
+  assert.equal(suppress.length, 1)
+  assert.deepEqual([...suppress[0].payload.sessionIds].sort(), ['session-a', 'session-b'])
+})
+
+await check('a single delete inside multi-select mode drops that Session from the selection', async () => {
+  const batchApp = loadPlugin()
+  batchApp.setList({
+    ids: ['session-abc', 'session-b'],
+    byId: { 'session-abc': { title: 'Alpha' }, 'session-b': { title: 'Beta' } },
+    phase: 'ready', projectionsBySession: {},
+  })
+  await flush()
+  enterBatch(batchApp)
+  tickCheckbox(batchApp.renderPickLeading('session-abc'))
+  tickCheckbox(batchApp.renderPickLeading('session-b'))
+  batchApp.setHandler(async () => ({ ok: true, pendingRestart: false }))
+  batchApp.calls.length = 0
+
+  // Delete session-abc through the row menu's single action (renderRow uses session-abc).
+  byClass(batchApp.renderRow(), 'dsh-sd-row--danger')[0].props.onClick()
+  byClass(batchApp.renderDialog(), 'dsh-sd-button')[1].props.onClick()
+  await flush()
+  assert.equal(batchApp.renderDialog(), null)
+  assert.match(textOf(batchApp.renderBar()), /1 selected/)
+  assert.deepEqual(
+    batchApp.calls.filter((call: any) => call.payload.action === 'delete').map((call: any) => call.payload.sessionId),
+    ['session-abc'],
+  )
 })
 
 console.log(results.join('\n'))

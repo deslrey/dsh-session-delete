@@ -9,10 +9,15 @@
 import type { ComponentType } from 'react'
 import type { Copy } from './copy.js'
 
+/** The per-Session row summary this plugin reads from the catalog (title only). */
+export interface SessionSummaryLike {
+  readonly title?: unknown
+}
+
 /** The shape of the Session catalog snapshot this plugin reads. */
 export interface SessionsListState {
   readonly ids: readonly string[]
-  readonly byId: Readonly<Record<string, unknown>>
+  readonly byId: Readonly<Record<string, SessionSummaryLike>>
 }
 
 /** The catalog's observable store: read the snapshot, subscribe to changes. */

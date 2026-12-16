@@ -40,3 +40,32 @@ export function CloseIcon(): React.ReactElement {
     </svg>
   )
 }
+
+/**
+ * Draw the multi-select glyph: a checked box.
+ * @returns a 14px check-square icon.
+ */
+export function SelectIcon(): React.ReactElement {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <rect
+        x="2.6"
+        y="2.6"
+        width="10.8"
+        height="10.8"
+        rx="2.2"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.3}
+      />
+      <path
+        d="M5.2 8.2l1.9 1.9 3.7-4"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.3}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}

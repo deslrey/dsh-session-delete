@@ -1,6 +1,6 @@
 {
   "name": "@deslrey/dsh-session-delete",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Delete a session together with the local data stored for it",
   "license": "MIT",
   "author": "deslrey",
