@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Delete session",
-    "description": "Adds Delete session to every Session row's ellipsis menu. Choosing it opens a confirmation dialog that names the session and states what will be removed; confirming deletes the session's stored log, its cached projection checkpoint, and its pin or archive marks in one step, then refreshes the list, so the row leaves the sidebar and no local copy of the conversation stays behind. A session with work still running is refused until that work stops. A session you already opened in this app run is deleted on disk and leaves every list and search immediately, with only its in-memory copy clearing when the app restarts. Message attachments are content-addressed for the whole installation and are not part of a single session's deletion."
+    "description": "Adds Delete session to every Session row's ellipsis menu. Choosing it opens a confirmation dialog that names the session and states what will be removed; confirming deletes the stored log, cached projection checkpoint, workspace accounting slot, and pin or archive marks, and broadcasts the removal so every list drops the row. Running work is refused through the same check the built-in Archive uses; a session opened in this app run is deleted on disk immediately and only its in-memory copy clears when the app restarts. Removal is verified and rolls back on failure. Message attachments are content-addressed for the whole installation and are not part of a single session's deletion."
   }
 }

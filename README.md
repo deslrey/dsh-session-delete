@@ -3,10 +3,39 @@
 Adds **Delete session** to every Session row's `…` menu in the sidebar and
 removes the conversation from this machine when you confirm.
 
-Requires DeepSeek Harness 0.3 (`engines.dsh: ^0.3.0-rc.2`) with the JSONL
+## Install
+
+Requires DeepSeek Harness 0.3.x (`engines.dsh: ^0.3.0-rc.2`) with the JSONL
 Session persistence backend. A deployment that stores Sessions in SQLite
 (`@deepseek-ai/dsh-session-persistence-sqlite`) exposes no per-Session file for
 this plugin to remove; the delete is refused cleanly and nothing is touched.
+
+- From GitHub (no npm release needed):
+  `dsh plugin --profile <profile> add github:deslrey/dsh-session-delete`
+- From npm: `dsh plugin --profile <profile> add @deslrey/dsh-session-delete`
+- Desktop app: **Plugins → Add plugin**, or install it from the community
+  market once listed.
+
+The package needs no build step and has no runtime dependencies: it declares
+`dsh.bundle` (its `cordis.patch.yml` inserts the `session-delete` row) plus a
+`web` client module served by the Module Loader.
+
+## Highlights
+
+- Built and checked against DSH 0.3.0-rc.2 — the 0.3 Session stack (`ctx.sessions`,
+  the `workspace/session-activity` admission seam, the `api-session/removed`
+  event, the `session_projcache` storage domain).
+- Running work is refused through the same admission seam the built-in Archive
+  asks; an idle Session that was merely opened earlier is still deletable.
+- Deletion is verified and safe on failure: generation files are removed
+  oldest-first so a failure keeps the current readable log, and any failed
+  removal rolls back the archive mark it added.
+- The row leaves every list immediately, and rows that a later refresh brings
+  back are suppressed again; leftovers of earlier deletes are reconciled at
+  startup.
+- The confirmation dialog follows the shipped modal's focus, Escape, and ARIA
+  contract; its copy is localized into eight languages (en, zh, ja, es, fr, de,
+  ru, pt).
 
 ## What it removes
 
@@ -89,6 +118,24 @@ itself cannot be undone.
   dialog into the frame-wide `shell.overlay` layer, calls the route, and watches
   `ctx.sessions.list` so a deleted-but-still-in-memory Session never keeps a row.
 
+## Development
+
+Run the bundled checks with Node 24:
+
+```sh
+npm test
+```
+
+`test/host.mjs` drives the Host route against temporary session directories with
+stubbed Host services (cold/live delete, running-work refusal, archive rollback,
+failed removal, ghost listing/suppression, startup reconciliation);
+`test/client.mjs` drives the browser bundle with a stub React and fetch (dialog
+flow, refusal, timeout, ghost watcher).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
 ---
 
 # 删除会话
@@ -96,9 +143,33 @@ itself cannot be undone.
 在侧边栏每个会话行的 `…` 菜单里加入 **删除会话**，确认后会把这段对话在本机
 彻底删掉。
 
-需要 DeepSeek Harness 0.3（`engines.dsh: ^0.3.0-rc.2`），并使用 JSONL 会话持久化
+## 安装
+
+需要 DeepSeek Harness 0.3.x（`engines.dsh: ^0.3.0-rc.2`），并使用 JSONL 会话持久化
 后端。若部署改用 SQLite（`@deepseek-ai/dsh-session-persistence-sqlite`），快照里
 没有可删除的单会话文件，插件会明确拒绝且不改动任何数据。
+
+- 从 GitHub 安装（无需发布 npm）：
+  `dsh plugin --profile <profile> add github:deslrey/dsh-session-delete`
+- 从 npm 安装：`dsh plugin --profile <profile> add @deslrey/dsh-session-delete`
+- 桌面端：**插件 → 添加插件**，或在社区插件市场上架后直接安装。
+
+包无需构建、没有运行时依赖：声明了 `dsh.bundle`（`cordis.patch.yml` 插入
+`session-delete` 行）和 `web` 客户端模块，由 Module Loader 直接加载。
+
+## 亮点
+
+- 面向 DSH 0.3.0-rc.2 开发并核对：使用 0.3 的会话栈（`ctx.sessions`、
+  `workspace/session-activity` 准入接缝、`api-session/removed` 事件、
+  `session_projcache` 存储域）。
+- 运行中的工作沿用内置“归档”的同一套活动准入检查；仅仅“以前打开过”的空闲会话
+  仍然可以删除。
+- 删除有校验、失败可回滚：世代文件按旧到新删除，中途失败仍保留当前可读日志；
+  任何删除失败都会回滚刚加的归档标记。
+- 行会立刻从所有列表移除；后续刷新把它带回时会再次抑制；启动时还会对账清理
+  更早删除留下的残留。
+- 确认对话框沿用出厂模态框的焦点、Esc 与 ARIA 行为；文案本地化为 8 种语言
+  （en、zh、ja、es、fr、de、ru、pt）。
 
 ## 会删除什么
 
@@ -159,3 +230,19 @@ itself cannot be undone.
   `sidebar.workspaces.session.menu.item` 注册菜单行，向整帧浮层 `shell.overlay`
   注册确认对话框，调用该路由，并监听 `ctx.sessions.list`，确保“已删除但仍在内存”
   的会话不会继续留在列表里。
+
+## 开发
+
+用 Node 24 运行自带检查：
+
+```sh
+npm test
+```
+
+`test/host.mjs` 用临时会话目录和桩服务驱动 Host 路由（冷/热删除、运行中拒绝、
+归档回滚、删除失败、幽灵查询/抑制、启动对账）；`test/client.mjs` 用桩 React 与
+fetch 驱动浏览器侧（对话框流程、拒绝、超时、幽灵监听）。
+
+## 许可
+
+MIT — 见 [LICENSE](LICENSE)。

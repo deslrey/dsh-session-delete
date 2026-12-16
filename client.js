@@ -12,7 +12,7 @@
  * and interaction contract instead of loading a Harness Client package.
  */
 window.__ModuleLoader__.load({
-  id: '@local/session-delete',
+  id: '@deslrey/dsh-session-delete',
   factory(require) {
     const React = require('react')
     const h = React.createElement

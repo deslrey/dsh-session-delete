@@ -1,14 +1,32 @@
 {
-  "name": "@local/session-delete",
-  "version": "1.1.0",
-  "private": true,
+  "name": "@deslrey/dsh-session-delete",
+  "version": "1.2.0",
   "description": "Delete a session together with the local data stored for it",
+  "license": "MIT",
+  "author": "deslrey",
   "type": "module",
+  "homepage": "https://github.com/deslrey/dsh-session-delete#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deslrey/dsh-session-delete.git"
+  },
+  "bugs": {
+    "url": "https://github.com/deslrey/dsh-session-delete/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "session",
+    "delete",
+    "session-management"
+  ],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
   },
   "files": [
     "index.js",
@@ -16,10 +34,17 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
+  "scripts": {
+    "test": "node test/host.mjs && node test/client.mjs"
+  },
   "engines": {
     "dsh": "^0.3.0-rc.2"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "dsh": {
     "bundle": {

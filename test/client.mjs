@@ -1,0 +1,332 @@
+// Browser-half harness: loads the Module Loader bundle with a stub React,
+// mounts the menu row and dialog, and drives delete + ghost-watch flows with a
+// stubbed fetch.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+const results = []
+async function check(name, fn) {
+  try {
+    await fn()
+    results.push(`PASS ${name}`)
+  } catch (error) {
+    results.push(`FAIL ${name}: ${error.message}`)
+  }
+}
+async function flush() {
+  for (let i = 0; i < 12; i += 1) await new Promise(resolve => setTimeout(resolve, 0))
+}
+
+// --- minimal React stand-in: per-component hook slots and effects -------------
+function makeRuntime() {
+  const instances = new Map()
+  function instanceOf(component) {
+    let instance = instances.get(component)
+    if (instance === undefined) {
+      instance = { hookState: [], refs: [], effects: [], dirty: false }
+      instances.set(component, instance)
+    }
+    return instance
+  }
+  let current
+  let index = 0
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState(initial) {
+      const instance = current
+      const slot = index++
+      if (!(slot in instance.hookState)) instance.hookState[slot] = initial
+      return [instance.hookState[slot], (next) => {
+        instance.hookState[slot] = typeof next === 'function' ? next(instance.hookState[slot]) : next
+        instance.dirty = true
+      }]
+    },
+    useRef(initial) {
+      const instance = current
+      const slot = index++
+      if (!(slot in instance.refs)) instance.refs[slot] = { current: initial }
+      return instance.refs[slot]
+    },
+    useEffect(effect, deps) {
+      const instance = current
+      const slot = index++
+      const previous = instance.effects[slot]
+      const changed = previous === undefined || deps === undefined
+        || deps.length !== previous.deps.length
+        || deps.some((value, at) => !Object.is(value, previous.deps[at]))
+      if (!changed) return
+      instance.effects[slot] = { deps: deps ?? [], effect, cleanup: previous?.cleanup, fresh: true }
+    },
+  }
+  function runEffects(instance) {
+    for (const entry of instance.effects) {
+      if (entry === undefined || !entry.fresh) continue
+      entry.fresh = false
+      if (typeof entry.cleanup === 'function') entry.cleanup()
+      const cleanup = entry.effect()
+      entry.cleanup = typeof cleanup === 'function' ? cleanup : undefined
+    }
+  }
+  return {
+    React,
+    render(component, props) {
+      const instance = instanceOf(component)
+      current = instance
+      let guard = 0
+      let element
+      do {
+        if ((guard += 1) > 20) throw new Error('render loop did not settle')
+        index = 0
+        instance.dirty = false
+        element = component(props)
+        runEffects(instance)
+      } while (instance.dirty)
+      return element
+    },
+  }
+}
+
+// --- page + module-loader stand-ins -------------------------------------------
+const documentStub = {
+  baseURI: 'http://127.0.0.1:53606/',
+  activeElement: null,
+  head: { appendChild: () => {} },
+  createElement: () => ({ setAttribute() {}, remove() {}, textContent: '' }),
+  addEventListener() {},
+  removeEventListener() {},
+}
+globalThis.document = documentStub
+globalThis.__DSH_TRANSPORT__ = undefined
+
+const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+
+/** Load one fresh copy of the bundle and mount it against fresh stubs. */
+function loadPlugin(options = {}) {
+  const loader = { definition: undefined, load(definition) { this.definition = definition } }
+  globalThis.window = { __ModuleLoader__: loader }
+  new Function('source', `window.__ModuleLoader__.load;\n${source}`)(source)
+  assert.equal(loader.definition.id, '@deslrey/dsh-session-delete')
+
+  const runtime = makeRuntime()
+  const factory = loader.definition.factory((specifier) => {
+    assert.equal(specifier, 'react')
+    return runtime.React
+  })
+  for (const name of ['slots', 'locale', 'sessions']) assert.ok(factory.inject.includes(name))
+
+  const registrations = []
+  const dictionaries = []
+  const calls = []
+  let handler = options.handler ?? (async () => ({ ok: true, ghosts: [] }))
+  let listState = options.list ?? { ids: [], byId: {}, phase: 'ready', projectionsBySession: {} }
+  const subscribers = new Set()
+  const provided = {
+    refreshCount: 0,
+    async refresh() { this.refreshCount += 1 },
+    list: {
+      getSnapshot: () => listState,
+      subscribe: (fn) => { subscribers.add(fn); return () => { subscribers.delete(fn) } },
+    },
+  }
+  const setList = (next) => {
+    listState = next
+    for (const fn of [...subscribers]) fn()
+  }
+  const ctx = {
+    effect(callback) { const dispose = callback(); return () => { if (typeof dispose === 'function') dispose() } },
+    locale: { register(ns, dicts) { dictionaries.push([ns, dicts]); return () => {} } },
+    slots: {
+      inject(slot, callback) { callback() },
+      register(options, component) { registrations.push({ options, component }); return () => {} },
+    },
+    sessions: provided,
+  }
+  globalThis.fetch = async (url, init) => {
+    const payload = JSON.parse(init.body)
+    calls.push({ url, payload })
+    const result = await handler(payload)
+    if (result instanceof Error) throw result
+    return { status: 200, text: async () => JSON.stringify(result) }
+  }
+  factory.apply(ctx)
+
+  const t = (key, values = {}) => {
+    const dict = dictionaries[0][1].en
+    const template = dict[key]
+    assert.ok(template !== undefined, `missing dictionary key ${key}`)
+    return template.replace(/\{(\w+)\}/g, (_, name) => String(values[name] ?? ''))
+  }
+  const rowRegistration = registrations.find(entry => entry.options.name === 'sidebar.workspaces.session.menu.item')
+  const dialogRegistration = registrations.find(entry => entry.options.name === 'shell.overlay')
+  const openConfirm = rowRegistration.options.inject().openConfirm
+  const renderDialog = () => runtime.render(dialogRegistration.component, { t, sessions: provided })
+  const renderRow = () => runtime.render(rowRegistration.component, {
+    sessionId: 'session-abc',
+    displayTitle: '请求协助解决问题',
+    useMenuOpenState: () => [true, () => {}],
+    t,
+    openConfirm,
+  })
+  const arm = () => {
+    openConfirm({ sessionId: 'session-abc', title: '请求协助解决问题' })
+    return renderDialog()
+  }
+  const confirmAndSettle = async () => {
+    openConfirm({ sessionId: 'session-abc', title: '请求协助解决问题' })
+    const tree = renderDialog()
+    byClass(tree, 'dsh-sd-button')[1].props.onClick()
+    await flush()
+    return renderDialog()
+  }
+  return {
+    registrations, dictionaries, calls, provided, ctx, setList, rowRegistration, dialogRegistration,
+    openConfirm, renderDialog, renderRow, arm, confirmAndSettle, t,
+    setHandler: (next) => { handler = next },
+  }
+}
+
+function findAll(element, predicate, found = []) {
+  if (Array.isArray(element)) {
+    for (const child of element) findAll(child, predicate, found)
+    return found
+  }
+  if (element === null || typeof element !== 'object') return found
+  if (predicate(element)) found.push(element)
+  for (const child of element.children ?? []) findAll(child, predicate, found)
+  return found
+}
+function textOf(element) {
+  if (element === null || element === undefined) return ''
+  if (typeof element === 'string') return element
+  if (Array.isArray(element)) return element.map(textOf).join('')
+  return (element.children ?? []).map(textOf).join('')
+}
+const buttons = tree => findAll(tree, node => node.type === 'button')
+const byClass = (tree, name) => findAll(tree, node => typeof node.props?.className === 'string'
+  && node.props.className.split(' ').includes(name))
+
+// --- the main instance ---------------------------------------------------------
+const app = loadPlugin()
+
+await check('registers dictionaries, row, dialog, and asks for existing ghosts', async () => {
+  await flush()
+  assert.deepEqual(app.dictionaries.map(([ns]) => ns), ['sessionDelete'])
+  assert.ok(app.rowRegistration !== undefined)
+  assert.ok(app.dialogRegistration !== undefined)
+  assert.deepEqual(app.calls[0].payload, { action: 'ghosts' })
+})
+
+await check('the row captures the Session and the dialog states the consequences', () => {
+  const tree = app.renderRow()
+  assert.match(textOf(tree), /Delete session/)
+  buttons(tree)[0].props.onClick()
+  const dialog = app.renderDialog()
+  const card = byClass(dialog, 'dsh-sd-dialog')[0]
+  assert.equal(card.props['aria-modal'], 'true')
+  assert.equal(card.props['aria-describedby'], 'dsh-session-delete-desc')
+  assert.match(textOf(dialog), /permanently removed/)
+  assert.equal(byClass(dialog, 'dsh-sd-button').length, 2)
+})
+
+await check('cancel closes without a request', async () => {
+  const before = app.calls.length
+  const tree = app.renderDialog()
+  byClass(tree, 'dsh-sd-button')[0].props.onClick()
+  assert.equal(app.renderDialog(), null)
+  assert.equal(app.calls.length, before)
+})
+
+await check('a cold delete posts action delete, closes, and refreshes the list', async () => {
+  app.setHandler(async () => ({ ok: true, pendingRestart: false }))
+  app.provided.refreshCount = 0
+  const after = await app.confirmAndSettle()
+  assert.equal(after, null)
+  const last = app.calls[app.calls.length - 1]
+  assert.deepEqual(last.payload, { action: 'delete', sessionId: 'session-abc' })
+  assert.equal(app.provided.refreshCount, 1)
+})
+
+await check('a retained delete shows the notice and refreshes nothing', async () => {
+  app.setHandler(async (payload) => payload.action === 'delete' ? { ok: true, pendingRestart: true } : { ok: true })
+  app.provided.refreshCount = 0
+  const after = await app.confirmAndSettle()
+  assert.ok(after !== null)
+  assert.match(textOf(after), /Session deleted/)
+  assert.match(textOf(after), /in-memory copy is cleared when the app restarts/)
+  assert.equal(app.provided.refreshCount, 0)
+  byClass(after, 'dsh-sd-button')[0].props.onClick()
+  assert.equal(app.renderDialog(), null)
+})
+
+await check('a ghost row that reappears is suppressed again', async () => {
+  app.setHandler(async (payload) => payload.action === 'suppress'
+    ? { ok: true, suppressed: payload.sessionIds }
+    : { ok: true, ghosts: [] })
+  app.calls.length = 0
+  // The deleted session's row comes back into the catalog on a refresh.
+  app.setList({ ids: ['session-abc'], byId: { 'session-abc': { sessionId: 'session-abc' } }, phase: 'ready', projectionsBySession: {} })
+  await flush()
+  const suppress = app.calls.filter(call => call.payload.action === 'suppress')
+  assert.equal(suppress.length, 1)
+  assert.deepEqual(suppress[0].payload, { action: 'suppress', sessionIds: ['session-abc'] })
+  // The row is gone again: no repeated suppress while it is absent.
+  app.calls.length = 0
+  app.setList({ ids: [], byId: {}, phase: 'ready', projectionsBySession: {} })
+  await flush()
+  assert.equal(app.calls.filter(call => call.payload.action === 'suppress').length, 0)
+})
+
+await check('an open session is explained and cannot be retried behind the modal', async () => {
+  app.setHandler(async () => ({ ok: false, reason: 'busy', activity: ['turn'] }))
+  const after = await app.confirmAndSettle()
+  assert.match(textOf(after), /work in progress/)
+  assert.equal(byClass(after, 'dsh-sd-button')[1].props.disabled, true)
+})
+
+await check('a failed or timed-out delete is reported without raw transport text', async () => {
+  app.setHandler(async () => new Error('gateway exploded'))
+  assert.match(textOf(await app.confirmAndSettle()), /could not be deleted/)
+  app.setHandler(async () => {
+    const error = new Error('aborted')
+    error.name = 'AbortError'
+    throw error
+  })
+  assert.match(textOf(await app.confirmAndSettle()), /timed out/)
+})
+
+// --- a fresh instance mounted with a pre-existing ghost row --------------------
+await check('mounting with an existing ghost row suppresses it', async () => {
+  const second = loadPlugin({
+    list: { ids: ['ghost-x'], byId: { 'ghost-x': { sessionId: 'ghost-x' } }, phase: 'ready', projectionsBySession: {} },
+    handler: async (payload) => payload.action === 'ghosts'
+      ? { ok: true, ghosts: ['ghost-x'] }
+      : payload.action === 'suppress' ? { ok: true, suppressed: payload.sessionIds } : { ok: true },
+  })
+  await flush()
+  const suppress = second.calls.filter(call => call.payload.action === 'suppress')
+  assert.equal(suppress.length, 1)
+  assert.deepEqual(suppress[0].payload, { action: 'suppress', sessionIds: ['ghost-x'] })
+})
+
+await check('a page without the sessions catalog still mounts the UI', async () => {
+  const loader = { definition: undefined, load(definition) { this.definition = definition } }
+  globalThis.window = { __ModuleLoader__: loader }
+  new Function('source', `window.__ModuleLoader__.load;\n${source}`)(source)
+  const runtime = makeRuntime()
+  const factory = loader.definition.factory(() => runtime.React)
+  const registrations = []
+  const ctx = {
+    effect(callback) { callback() },
+    locale: { register() { return () => {} } },
+    slots: {
+      inject(slot, callback) { callback() },
+      register(options, component) { registrations.push({ options, component }); return () => {} },
+    },
+    sessions: {},
+  }
+  factory.apply(ctx)
+  assert.equal(registrations.length, 2)
+})
+
+console.log(results.join('\n'))
+process.exit(results.some(line => line.startsWith('FAIL')) ? 1 : 0)
