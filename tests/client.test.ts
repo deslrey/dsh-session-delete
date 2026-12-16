@@ -98,6 +98,11 @@ const documentStub: any = {
   createElement: () => ({ setAttribute() {}, remove() {}, textContent: '' }),
   addEventListener() {},
   removeEventListener() {},
+  // Sidebar rows the Shift-range reads for visual order; empty unless a test sets them.
+  rows: [] as any[],
+  querySelectorAll(selector: string): any[] {
+    return selector === '[data-row-key^="session:"]' ? documentStub.rows : []
+  },
 }
 ;(globalThis as any).document = documentStub
 ;(globalThis as any).__DSH_TRANSPORT__ = undefined
@@ -542,6 +547,27 @@ await check('a retained batch item is remembered as a ghost and the list is not 
   const suppress = batchApp.calls.filter((call: any) => call.payload.action === 'suppress')
   assert.equal(suppress.length, 1)
   assert.deepEqual([...suppress[0].payload.sessionIds].sort(), ['session-a', 'session-b'])
+})
+
+await check('a Shift range follows the visual sidebar order when rows are in the DOM', async () => {
+  const batchApp = loadPlugin()
+  batchApp.setList({
+    ids: ['session-a', 'session-b', 'session-c'],
+    byId: { 'session-a': { title: 'Alpha' }, 'session-b': { title: 'Beta' }, 'session-c': { title: 'Gamma' } },
+    phase: 'ready', projectionsBySession: {},
+  })
+  // The rendered rows are C, A, B: a different order from the catalog's A, B, C.
+  documentStub.rows = ['session-c', 'session-a', 'session-b'].map((id) => ({
+    getAttribute: (name: string) => (name === 'data-row-key' ? `session:${id}` : null),
+  }))
+  await flush()
+  enterBatch(batchApp)
+  tickCheckbox(batchApp.renderPickLeading('session-a'))
+  tickCheckbox(batchApp.renderPickLeading('session-c'), { shift: true })
+  // Visual range C..A is {C, A}; catalog order would have added B as well.
+  assert.match(textOf(batchApp.renderBar()), /2 selected/)
+  byClass(batchApp.renderBar(), 'dsh-sd-batch-exit')[0].props.onClick()
+  documentStub.rows = []
 })
 
 await check('a single delete inside multi-select mode drops that Session from the selection', async () => {

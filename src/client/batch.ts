@@ -64,11 +64,37 @@ export function readBatchTitle(sessionId: string): string {
   return typeof entry?.title === 'string' ? entry.title.trim() : ''
 }
 
-/** Row order for a Shift+click range: the catalog's order, or the pick order without a catalog. */
+/** Row order for a Shift+click range when only the catalog is available: catalog order, or pick order without a catalog. */
 function readBatchOrder(): readonly string[] {
   const state = catalogState()
   if (state !== undefined && state.ids.length > 0) return state.ids
   return batchState.picks.map((item) => item.sessionId)
+}
+
+/**
+ * Row order as the sidebar actually shows it, read from the rendered rows
+ * (`data-row-key="session:<id>"`). The catalog's own order can differ from the
+ * visual order once sessions are grouped by workspace, so a range follows the
+ * visible rows when the DOM exposes them and the catalog otherwise.
+ * @returns the visual Session ids, or undefined when rows cannot be read.
+ */
+function readVisualOrder(): readonly string[] | undefined {
+  try {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return undefined
+    const seen = new Set<string>()
+    const order: string[] = []
+    for (const node of document.querySelectorAll('[data-row-key^="session:"]')) {
+      const key = node.getAttribute('data-row-key') ?? ''
+      if (!key.startsWith('session:')) continue
+      const id = key.slice('session:'.length)
+      if (id === '' || seen.has(id)) continue
+      seen.add(id)
+      order.push(id)
+    }
+    return order.length > 0 ? order : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -120,19 +146,25 @@ export function toggleBatchPick(sessionId: string, title = readBatchTitle(sessio
 }
 
 /**
- * Add every Session between the anchor and this row (in catalog order) to the
- * selection. Without an anchor, or when either end is not in the catalog, this
- * behaves as a plain toggle.
+ * Add every Session between the anchor and this row to the selection. The
+ * range follows the sidebar's visual row order when those rows are readable,
+ * and the catalog order otherwise. Without an anchor, or when either end cannot
+ * be found, this behaves as a plain toggle.
  * @param sessionId - the clicked row.
  * @param title - its display title, when the caller already has it.
  */
 export function rangeBatchPick(sessionId: string, title = readBatchTitle(sessionId)): void {
   if (!batchState.selecting) return
-  const order = readBatchOrder()
   const anchor = batchState.anchorId
-  const from = anchor === undefined ? -1 : order.indexOf(anchor)
+  if (anchor === undefined || anchor === sessionId) {
+    toggleBatchPick(sessionId, title)
+    return
+  }
+  let order = readVisualOrder()
+  if (order === undefined || !order.includes(anchor) || !order.includes(sessionId)) order = readBatchOrder()
+  const from = order.indexOf(anchor)
   const to = order.indexOf(sessionId)
-  if (anchor === undefined || anchor === sessionId || from < 0 || to < 0) {
+  if (from < 0 || to < 0) {
     toggleBatchPick(sessionId, title)
     return
   }
